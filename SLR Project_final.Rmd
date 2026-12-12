@@ -1,0 +1,1213 @@
+---
+title: "SLR Project new"
+author: "geraldyne"
+date: "2025-11-04"
+output: pdf_document
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Building of a Statistic Model that Predicts HDB Resale Price based on several Predictors
+
+## Install Packages if needed
+
+```{r}
+#install.packages(tidyverse)
+##install.packages(car)
+#install.packages(dplyr)
+#install.packages(tidyr)
+#install.packages(randomForest)
+#install.packages(leaps)
+#install.packages(stringr)
+#install.packages(MASS)
+#install.packages(corrplot)
+#install.packages(glmnet)
+#install.packages(psych)
+#install.packages(broom)
+```
+
+## Data Load into Dataframe / Read Files
+
+```{r}
+
+library(tidyverse)
+library(car)
+library(dplyr)
+library(tidyr)
+library(randomForest)
+library(leaps)
+library(stringr)
+library(MASS)
+library(corrplot)
+library(caret)
+library(glmnet)
+library(psych)
+library(broom)
+```
+
+```{r}
+raw_data <- read_csv("~/Downloads/SLR_final/HDB_train.csv")
+head(raw_data)
+```
+
+## Data-Preprocessing and Exploratory Data Analysis
+
+### Logging Resale Price
+
+We first explore the resale_price variable by plotting a histogram of the dependent variable.
+
+```{r}
+org_plot<- ggplot(raw_data, aes(x = resale_price)) +
+  geom_histogram(bins = 30, fill = "skyblue" ,colour="black") +
+  labs(title = "Histogram of Resale Price")
+org_plot
+```
+
+From the histogram, we can tell that the data is right-skewed. This poses a problem towards many of our statistical methods which require that the error terms follow a normal distribution (t-test, linear, logistic regressions). A normally distributed dataset satisfies the assumption, therefore we decide to log the Resale Price.
+
+```{r}
+raw_data <- raw_data |>
+  mutate(resale_price = log(resale_price)) #Resale Price is now logged
+
+log_plot<- ggplot(raw_data, aes(x = resale_price)) +
+  geom_histogram(bins = 30, fill = "yellow" ,colour="black") +
+  labs(title = "Histogram of Log Resale Price")
+log_plot
+```
+
+By logging our Resale Price, we've now achieved a more normally distributed dataset.
+
+### Condensing of categorical variables data points into smaller number of categories
+
+In regressing predictors, categorical predictors are treated as **dummy variables**. If a categorical predictor has too many categories, several possible problems arise:
+
+-   **Multicollinearity:** Many dummy variables become linearly dependent
+
+-   **Overfitting:** Model fits noise unique to each category rather than true signal
+
+In the raw dataset, we observe several categorical predictors that may cause this problem:
+
+```{r}
+sapply(dplyr::select(raw_data, -c("resale_price", "floor_area_sqm", "remaining_lease")), # Exclude the dependent and the numerical predictors
+       function(x) length(unique(x))) # Count the number of unique data values for each categorical predictor
+```
+
+Variables such as 'block' and 'street_name' have over 500 unique values, which is not surprising given that the Level of Detail of such observations are at such a micro level (at the block and street level). The huge number of categories for 'block' and 'street_name' makes it less meaningful to use them as predictors.
+
+We also understand that the 'town' variable encompasses the 'block' and 'street_name' variables.
+
+Lastly, because external datasets aren't allowed, it's difficult to transform the 'block' and 'street_name' values into variables of interest. For example, if the MRT locations were known, an accessibility index could be given to each HDB flat, which may be a significant predictor for the resale prices.
+
+**For that reason, we remove 'block' and 'street_name' from our dataset.**
+
+```{r}
+raw_data <- raw_data |> 
+  dplyr::select(-c("block","street_name"))
+head(raw_data)
+```
+
+We next group the remaining categories in the categorical predictors such that there will be lesser categories in each predictor.
+
+#### Conversion of storey_range to Numeric Data
+
+We take the average of storey_range by dividing the top and bottom storey in storey_range by 2.
+
+```{r}
+split = do.call(rbind, strsplit(raw_data$storey_range, "TO")) #Split strings into c(01,03)
+lower = as.numeric(split[,1]) # Convert to lower number to numeric
+upper = as.numeric(split[,2]) # Convert to upper number to numeric
+raw_data$avg_storey = (upper+lower)/2 
+class(raw_data$avg_storey)
+```
+
+#### Conversion of town to region Data
+
+We first observe the counts of towns.
+
+```{r}
+#### Conversion of town to region Data
+
+table(raw_data$town)
+
+# plot no. of observations in each town
+par(mar = c(10,4,4,2))
+barplot(table(raw_data$town),
+        main = "No. of observations by town",
+        col = "skyblue",
+        border = "skyblue",
+        las = 2)
+```
+
+We observe that certain towns have a lot less observations that others, specifically Bukit Timah (108), Central Area (375) and Marine Parade (286). This may lead to biases which arise during the fitting stage.
+
+```{r}
+region = c(
+  "ANG MO KIO" = "NORTH-EAST",
+  "BEDOK" = "EAST",
+  "BISHAN" = "CENTRAL",
+  "BUKIT BATOK" = "WEST",
+  "BUKIT MERAH" = "CENTRAL",
+  "BUKIT PANJANG" = "WEST",
+  "BUKIT TIMAH" = "CENTRAL",
+  "CENTRAL AREA" = "CENTRAL",
+  "CHOA CHU KANG" = "WEST",
+  "CLEMENTI" = "WEST",
+  "GEYLANG" = "CENTRAL",
+  "HOUGANG" = "NORTH-EAST",
+  "JURONG EAST" = "WEST",
+  "JURONG WEST" = "WEST",
+  "KALLANG/WHAMPOA" = "CENTRAL",
+  "MARINE PARADE" = "CENTRAL",
+  "PASIR RIS" = "EAST",
+  "PUNGGOL" = "NORTH-EAST",
+  "QUEENSTOWN" = "CENTRAL",
+  "SEMBAWANG" = "NORTH",
+  "SENGKANG" = "NORTH-EAST",
+  "SERANGOON" = "NORTH-EAST",
+  "TAMPINES" = "EAST",
+  "TOA PAYOH" = "CENTRAL",
+  "WOODLANDS" = "NORTH",
+  "YISHUN" = "NORTH"
+  )
+class(region)
+raw_data$region_cat = as.factor(region[raw_data$town]) # categorical variable
+```
+
+```{r}
+# plot no. of observations in each region
+par(mar = c(8,4,4,2))
+barplot(table(raw_data$region_cat),
+        main = "No. of observations by region",
+        col = "skyblue",
+        border = "skyblue",
+        las = 2)
+```
+
+After mapping each town to a region and transforming the variable into a categorical one, the distribution of the observations by region becomes more uniform, reducing bias in the dataset.
+
+#### Drop Predictors
+
+```{r}
+raw_data <- raw_data |>
+  dplyr::select(-storey_range,
+         -town)
+```
+
+**We once again run the above function in Code Chunk 3 to check whether the problem of our categorical variables having too many categories are now fixed.**
+
+```{r}
+sapply(dplyr::select(raw_data, -c("resale_price", "floor_area_sqm", "remaining_lease")), # Exclude the dependent and the numerical predictors
+       function(x) length(unique(x))) # Count the number of unique data values for each categorical predictor
+```
+
+After conversion, the number of catagories per catagorical predictor sharply decreased
+
+```{r}
+head(raw_data)
+```
+
+#### Conversion of Remaining_Lease into Numeric Data
+
+Based on research, **flats with longer remaining leases command a price premium**, controlling for size, floor level, macro conditions, year and location fixed effects (Li, B., Gao, F., & Tan, S. (2023)). Our economic instinct also tells us that property resale values have a positive relationship with the remaining lease value. Intuitively, the price of a property can be approximated via taking the sum of all present values of future cash flows, or in this case, rent. As such, the value of the property will rightfully increase with a longer lease value, due to the increased number of rent that can be collected from the property itself.
+
+```{r}
+# Convert to character in case it's a factor
+raw_data$remaining_lease <- as.character(raw_data$remaining_lease)
+
+# Extract numeric years and months
+years <- as.numeric(str_extract(raw_data$remaining_lease, "\\d+(?=\\s*year)")) #
+months <- as.numeric(str_extract(raw_data$remaining_lease, "\\d+(?=\\s*month)"))
+
+# Replace NAs (missing months or years) with 0
+years[is.na(years)] <- 0
+months[is.na(months)] <- 0
+
+# Convert to total years (months → fraction of year)
+raw_data$remaining_lease_years <- years + months / 12
+
+# Check results
+head(raw_data[, c("remaining_lease", "remaining_lease_years")])
+
+```
+
+#### Dropping lease_commence_date
+
+```{r}
+cor(raw_data$lease_commence_date, raw_data$remaining_lease_years)
+```
+
+We observe an extremely high correlation between the `lease_commence_date` and the newly transformed `remaining_lease_years` variables. This is because the data when extracted was at a single time point, hence the `lease_commence_date + remaining_lease_years = When the data was extracted`. Hence, to avoid multicollinearity in the model, we will drop the variable `lease_commence_date`. We also drop the original `remaining_lease` variable since we have transformed this into another variable.
+
+```{r}
+raw_data <- raw_data |>
+  dplyr::select(-remaining_lease,
+                -lease_commence_date)
+```
+
+```{r}
+head(raw_data)
+```
+
+#### Converting flat_type to numerical variable
+
+We convert the flat type variable to be numerical as we believe that there is an ordinal ranking of the flat types when it comes to effect on flat price (the more rooms or bigger the flat, the higher the price of the flat).
+
+```{r}
+# create mapping vector for flat_type
+flattype_map = c(
+  "1 ROOM" = 1,
+  "2 ROOM" = 2,
+  "3 ROOM" = 3,
+  "4 ROOM" = 4,
+  "5 ROOM" = 5,
+  "MULTI-GENERATION" = 6,
+  "EXECUTIVE" = 7
+)
+
+raw_data$flattype_num = flattype_map[raw_data$flat_type]
+table(raw_data$flattype_num)
+
+# drop flat_type
+raw_data <- raw_data |>
+  dplyr::select(-flat_type)
+```
+
+```{r}
+head(raw_data)
+```
+
+## Conduct exploratory data analysis (EDA)
+
+```{r}
+#view detailed summary statistics for dataset
+describe(raw_data)
+```
+
+From the results, the average floor area of the houses sold is 95.24 square meters, which is skewed to the right as it is greater than the median area of 93 square meters. The average remaining lease years is 73.67 years, and the average log(resale price) is around 13.25. The trimmed values for all variables does not seem to differ much from its mean values, suggesting that the outliers do not significantly affect the mean for now.
+
+Skewness results: Resale_price has a skewness of 0.05, meaning the values have a close to symmetric distribution, suggesting that using log-transform on the original data is useful. Variables like flat_model and flattype_num shows some skewness to the right but it can be attributed to the general market distribution were some flat models and flat types are more common than others.
+
+However, the variable avg_storey seems to show a strong right-skewness where most flats sold have a lower average storey. It is also leptokurtic with a relatively high kurtosis value at 4.32, suggesting heavy tails in its distribution where a few high average storey flats are creating strong outliers in the dataset.
+
+### Visualising skewness for avg_storey
+
+```{r}
+#histogram and density plot for avg_storey
+par(mfrow=c(1,2))
+hist(raw_data$avg_storey,
+     breaks = 20,  #lesser breaks since storey is usually smaller 
+     col = "skyblue",
+     main = "Histogram of Average Storey",
+     xlab = "Average Storey",
+     ylab = "Frequency")
+plot(density(raw_data$avg_storey),
+     main = "Density Plot of Average Storey",
+     xlab = "Average Storey",
+     ylab = "Density",
+     col = "red",
+     lwd = 2)
+par(mfrow=c(1,1))
+```
+
+From the histogram and density plot we can see that avg_storey is heavily skewed to the right, reflecting our analysis from above as well. We can consider log transformation of the avg_storey variable to improve its distribution before using it in our models.
+
+### Plot correlation matrix
+
+```{r}
+#extract only numeric variables from dataset (since correlations only defined for numeric variables)
+raw_data_num=raw_data[sapply(raw_data, is.numeric)]
+#compute correlation matrix
+rmatrix=cor(raw_data_num)
+#create mixed correlation plot with text and colour
+corrplot.mixed(rmatrix, 
+               number.cex=0.5,
+               tl.cex=0.5,
+               upper.col=COL2("RdYlBu"),
+               lower.col = COL2("RdYlBu"))
+#view computed correlation values
+rmatrix=cor(raw_data_num, use = "complete.obs")
+print(rmatrix)
+```
+
+From the correlation plot, it seems like almost all the numerical variables can be good potential predictors of reslae_price except for month_num.
+
+The biggest predictors of resale_price are floor_area_sqm (r=0.725) and flattype_num (r=0.707). We can also observe that these two predictors have a high pairwise correlation of 0.94, but this is expected as usually the larger the flat type, the greater the floor area as there are typically more rooms.
+
+### Visualise correlations to resale_price
+
+```{r}
+#extract correlations with resale_price
+resale_r=rmatrix["resale_price", ][-3]
+resale_r
+#create barplot 
+par(mar = c(5,10,4,2))
+barplot(resale_r,
+        main = "Resale Price Correlation",
+        horiz = TRUE,
+        las=1,
+        col = "lightblue")
+```
+
+### Observe the variance inflation factors
+
+```{r}
+#run resale_price on all predictors
+car::vif(lm(resale_price~., data=raw_data)) #including factors
+car::vif(lm(resale_price~., data=raw_data_num)) #excluding factors (only numeric)
+```
+
+Observing the results from the VIF when regressing resale_price on only the numeric variables, most of the VIF values are rather low except for floor_area_sqm with 8.86 and flattype_num with 8.89. However they are still \<10 so we can conclude that there are no significant multicollinearity problems for now.
+
+### Plot resale_price against month_num
+
+```{r}
+plot(raw_data$month_num, raw_data$resale_price,
+     main = "Resale Price Against Time",
+     xlab = "Month",
+     ylab = "Resale Price",
+     pch = 19, col = "lightblue")
+lines(lowess(raw_data$month_num, raw_data$resale_price), col = "red", lwd = 2)
+```
+
+### Plot resale price against flat type and flat model
+
+```{r}
+par(mfrow = c(1,2))
+boxplot(resale_price ~ flattype_num, data = raw_data,
+        main = "Resale Price by Flat Type",
+        xlab = "Flat Type", ylab = "Resale Price (SGD)",
+        col = "lightgray", outline = FALSE, las = 0)
+
+boxplot(resale_price ~ flat_model, data = raw_data,
+        main = "Resale Price by Flat Model",
+        xlab = "Flat Model", ylab = "Resale Price (SGD)",
+        col = "lightgray", outline = FALSE, las = 0)
+
+par(mfrow = c(1,1))
+```
+
+### Scatterplot of resale price against floor area, remaining lease and average storey
+
+```{r}
+par(mfrow = c(2,2))
+par(mar = c(2,2,2,2))
+plot(raw_data$floor_area_sqm, raw_data$resale_price,
+     xlab = "Floor area",
+     ylab = "Resale price",
+     main = "Resale price vs Floor area",
+     col = "grey",
+     pch = 19) # sqrt relationship fits slightly better
+cor(raw_data$floor_area_sqm, raw_data$resale_price)
+cor((raw_data$floor_area_sqm)^0.5, raw_data$resale_price)
+
+plot(raw_data$remaining_lease_years, raw_data$resale_price,
+     xlab = "Remaining lease (months)",
+     ylab = "Resale price",
+     main = "Resale price vs Remaining lease",
+     col = "grey",
+     pch = 19)
+
+plot(raw_data$avg_storey, raw_data$resale_price,
+     xlab = "Average storey",
+     ylab = "Resale price",
+     main = "Resale price vs Average storey", 
+     col = "grey",
+     pch = 19)
+
+par(mfrow = c(1, 1))
+```
+
+### Scatterplot of interaction terms
+
+```{r}
+par(mfrow = c(1,3))
+par(mar = c(2,2,2,2))
+plot(raw_data$floor_area_sqm*raw_data$remaining_lease_years, raw_data$resale_price,
+     xlab = "Floor area X Remaining lease",
+     ylab = "Resale price",
+     main = "Resale price vs Floor area X Remaining lease",
+     col = "blue",
+     pch = 19) # possible interactive effect
+cor(raw_data$resale_price, raw_data$remaining_lease_years*raw_data$floor_area_sqm)
+cor(raw_data$resale_price, raw_data$remaining_lease_years*(raw_data$floor_area_sqm)^2) # slightly better
+
+plot(raw_data$floor_area_sqm*raw_data$avg_storey, raw_data$resale_price,
+     xlab = "Floor area X Avg storey",
+     ylab = "Resale price",
+     main = "Resale price vs Floor area X Avg storey",
+     col = "blue",
+     pch = 19)
+
+plot(raw_data$remaining_lease_years*raw_data$avg_storey, raw_data$resale_price,
+     xlab = "Remaining lease X Avg storey",
+     ylab = "Resale price",
+     main = "Resale price vs Remaining lease X Avg storey",
+     col = "blue",
+     pch = 19)
+par(mfrow = c(1,1))
+```
+
+We start by building a linear model.
+
+## Linear Model Creation
+
+#### Splitting of data for training and testing
+
+We decided to use an 80/20 split as the dataset is relatively large. This means that there is ample test data, and more training data points to prevent overfitting (Gareth et al. 2021). 70/30, on the other hand, is often used for smaller datasets as a larger test data is needed for a stable error estimate. In property-price modelling you often have many observations (many units, many sales) and a wide variety of predictors (size, age, location, floor level, lease remaining, proximity to transport, neighbourhood attributes, etc.). Having 80 % of data for training gives the model more opportunity to learn subtle patterns and interactions (because you get more training data) while still keeping a meaningful 20 % hold‐out for evaluation.
+
+```{r}
+set.seed(25261)
+
+# 80/20 split
+library(caret)
+new_data_index = sample(1:nrow(raw_data), 0.8*nrow(raw_data))
+training = raw_data[new_data_index, ]
+testing = raw_data[-new_data_index, ]
+```
+
+#### Best Subset Model Selection
+
+```{r}
+# best subset selection
+bestfit = regsubsets(resale_price ~ ., data = training, nvmax = 100)
+summary(bestfit)
+
+par(mfrow = c(1,3))
+# plot adj R-square against no. of predictors
+plot(summary(bestfit)$adjr2,
+     type = "l",
+     main = "Best Subset Selection: Adjusted R-squared",
+     xlab = "No. of Predictors",
+     ylab = "Adjusted R-squared")
+best.adjr2 = which.max(summary(bestfit)$adjr2)
+points(best.adjr2, 
+       summary(bestfit)$adjr2[best.adjr2], 
+       col = "red", pch = 19)
+text(best.adjr2, 
+     summary(bestfit)$adjr2[best.adjr2], 
+     labels = best.adjr2, 
+     pos = 3, 
+     col = "red")
+# plot Cp against no. of predictors
+plot(summary(bestfit)$cp,
+     type = "l",
+     main = "Best Subset Selection: Cp",
+     xlab = "No. of Predictors",
+     ylab = "Cp")
+best.cp = which.min(summary(bestfit)$cp)
+points(best.cp, 
+       summary(bestfit)$cp[best.cp], 
+       col = "red", pch = 19)
+text(best.cp, 
+     summary(bestfit)$cp[best.cp], 
+     labels = best.cp, 
+     pos = 3, 
+     col = "red")
+# plot BIC against no. of predictors
+plot(summary(bestfit)$bic,
+     type = "l",
+     main = "Best Subset Selection: BIC",
+     xlab = "No. of Predictors",
+     ylab = "BIC")
+best.bic = which.min(summary(bestfit)$bic)
+points(best.bic, 
+       summary(bestfit)$bic[best.bic], 
+       col = "red", pch = 19)
+text(best.bic, 
+     summary(bestfit)$bic[best.bic], 
+     labels = best.bic, 
+     pos = 3, 
+     col = "red")
+par(mfrow = c(1,1))
+```
+
+Based on adjusted $R^2$ the best model has 28 predictors, based on Cp the best model has 27 predictors, and based on BIC the best model has 25 predictors.
+
+```{r}
+# extract coefficients for each best model
+coef(bestfit, 28) # adjr2
+coef(bestfit, 27) # Cp
+coef(bestfit, 25) # BIC
+```
+
+#### Ridge Regression
+
+Selecting the best lambda using 10-fold CV
+
+```{r}
+# create model matrix from predictors
+X = model.matrix(resale_price ~ ., data = raw_data)[,-1]
+
+# response vector Y
+Y = raw_data$resale_price
+
+# 10-fold CV approach
+cvfit.ridge = cv.glmnet(X, Y, alpha = 0, nfolds = 10, type.measure = "mse")
+cvfit.ridge$lambda.1se
+cvfit.ridge$lambda.min
+
+# plot MSE vs log(lambda)
+plot(cvfit.ridge, 
+     sign.lambda = 1,
+     main = "10-fold CV error for ridge regression")
+```
+
+In this case, lambda.min = lambda.1se
+
+```{r}
+# fit ridge model on training data using lambda.1se from 10-fold CV
+X_training = model.matrix(resale_price ~ ., data = training)[,-1]
+Y_training = training$resale_price
+
+ridgefit = glmnet(X_training, Y_training, alpha = 0, lambda = cvfit.ridge$lambda.1se)
+coef(ridgefit)
+```
+
+#### LASSO Regression
+
+Selecting the best lambda from 10-fold CV
+
+```{r}
+# 10-fold CV approach
+cvfit.lasso = cv.glmnet(X, Y, alpha = 1, nfolds = 10, type.measure = "mse")
+cvfit.lasso$lambda.1se
+cvfit.lasso$lambda.min
+
+# plot MSE vs log(lambda)
+plot(cvfit.lasso, 
+     sign.lambda = 1,
+     main = "10-fold CV error for LASSO regression")
+```
+
+To prevent overfitting, we use lambda.lse from the 10-fold CV as the parameter.
+
+```{r}
+# fit LASSO model on training data using lambda.1se from 10-fold CV
+lasso = glmnet(X_training, Y_training, alpha = 1, lambda = cvfit.lasso$lambda.1se)
+coef(lasso)
+```
+
+#### MSE Comparison
+
+Using best subset selection, ridge regression and LASSO regression, we now have 5 potential linear models. We will compare their MSEs using the validation set approach.
+
+##### Best subset selection
+
+```{r}
+nvmax_actual = length(summary(bestfit)$cp)
+
+# initialise vector to store MSE for each model size
+test.error.best = rep(NA, nvmax_actual)
+
+# construct model matrix for test set
+X_testing = model.matrix(resale_price ~., data = testing)
+
+# loop over model sizes
+for (i in 1:nvmax_actual) {
+  # extract coefficients for the best model of size i
+  coefi = coef(bestfit, id = i)
+  
+  # compute predicted price on test set
+  common = intersect(names(coefi), colnames(X_testing))
+  pred.best = X_testing[, common] %*% coefi[common]
+  
+  # compute test MSE
+  test.error.best[i] = mean((exp(testing$resale_price) - exp(pred.best))^2)
+}
+
+test.error.best
+
+# plot test MSE
+plot(test.error.best,
+     type = "l",
+     main = "Best Subset Selection: Validation Set Errors",
+     xlab = "Number of Predictors",
+     ylab = "Test MSE")
+
+# identify optimal model size
+points(which.min(test.error.best),
+       test.error.best[which.min(test.error.best)],
+       col = "red",
+       pch = 19)
+text(which.min(test.error.best),
+     test.error.best[which.min(test.error.best)],
+     labels = which.min(test.error.best),
+     pos = 3,
+     col = "red")
+
+# extract lowest test MSE
+mse.best = test.error.best[which.min(test.error.best)]
+mse.best
+```
+
+From the validation set errors, the best subset contains 26 predictors. We now fit the model with 26 predictors onto the full dataset.
+
+```{r}
+# fit on full dataset
+bestfit = regsubsets(resale_price ~.,
+                     data = raw_data,
+                     nvmax = nvmax_actual)
+```
+
+##### Ridge regression
+
+```{r}
+# create model matrix
+X_full = model.matrix(resale_price ~., data = raw_data)[, -1]
+X_training = X_full[new_data_index, ]
+X_testing = X_full[-new_data_index, ]
+
+# predict on testing data
+pred.ridge = predict(ridgefit, newx = X_testing)
+
+# calculate test MSE
+mse.ridge = mean((exp(testing$resale_price) - exp(pred.ridge))^2)
+mse.ridge
+```
+
+##### LASSO regression
+
+```{r}
+# predict on testing data
+pred.lasso = predict(lasso, newx = X_testing)
+
+# calculate test MSE
+mse.lasso = mean((exp(testing$resale_price) - exp(pred.lasso))^2)
+mse.lasso
+```
+
+##### Overall results
+
+```{r}
+data.frame(
+  SelectionMethod = c("Best Subset", "Ridge", "LASSO"),
+  MSE = c(mse.best, mse.ridge, mse.lasso)
+)
+```
+
+The best subset selection model gives the lowest MSE. We extract the coefficients of the model below.
+
+```{r}
+# extract coefficients of best linear model
+coef(bestfit, which.min(test.error.best))
+```
+
+#### Testing for Linearity Validity
+
+This is the best linear model we have found for the dataset. We will now conduct residual analysis to determine the suitability of using a linear model on this dataset.
+
+```{r}
+# extract residuals
+predict.regsubsets = function(object, newdata, id, ...) {
+  form = as.formula(object$call[[2]])
+  mat = model.matrix(form, newdata)
+  coefi = coef(object, id = id)
+  xvars = names(coefi)
+  pred = mat[, xvars] %*% coefi
+  as.vector(pred)
+}
+pred = predict.regsubsets(bestfit, raw_data, id = which.min(test.error.best))
+res = raw_data$resale_price - pred
+
+# plot residuals
+plot(pred, res,
+     xlab = "Fitted Values",
+     ylab = "Residuals",
+     main = "Residual Plot for Best Linear Model",
+     col = "lightblue",
+     pch = 19)
+abline(h = 0, col = "red", lwd = 2, lty = 2)
+lines(lowess(pred, res), col = "darkgreen", lwd = 2)
+
+# compute correlation between predicted values and residuals
+cor(pred, res)
+```
+
+The correlation between `pred` and `res` is close to 0, which suggests that there is no clear linear relationship between the two. The residual plot also seems to suggest that there is no relationship between the two. The residuals display homoskedasticity.
+
+```{r}
+# check for normality of residuals
+resdis = fitdistrplus::fitdist(res, "norm")
+plot(resdis)
+```
+
+The graphical analysis seem to support normality of the residuals, with the exception of the Q-Q plot. The tail-end deviation of the Q-Q plot suggests that there are outliers in the lower and upper extremes. The appearance of a normal distribution of residuals may be due to the fact that we are working with an extremely large dataset, which allows for Central Limit Theorem to set in, even if the residuals are not actually normally distributed.
+
+Overall, considering the high MSE value and non-conformance to linear regression assumptions after conducting the residual analysis, a linear model may not be the most suitable model. Below, we explore the adaptation of the linear model through the addition of interaction terms.
+
+## Non-linear Regression/Interaction Terms
+
+#Base Model for Non-linear Regression The base model, m0, is built upon the linear regression model.
+
+```{r}
+m0 <- lm(resale_price ~ floor_area_sqm + avg_storey + remaining_lease_years +
+           region_cat + flattype_num + flat_model,
+         data = training)
+
+summary(m0)
+broom::glance(m0) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+```
+
+#Log Transformations on Predictors
+
+```{r}
+#Log on Floor Area
+m_log_area <- lm(resale_price ~ log(floor_area_sqm) + avg_storey + remaining_lease_years + region_cat + flattype_num + flat_model, data = training)
+
+summary(m_log_area)
+anova(m0, m_log_area)
+broom::glance(m_log_area) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Log on Average Storey
+m_log_storey <- lm(resale_price ~ floor_area_sqm + log(avg_storey) + remaining_lease_years + region_cat + flattype_num + flat_model, data = training)
+
+summary(m_log_storey)
+anova(m0, m_log_storey)
+broom::glance(m_log_storey) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Log on Remaining Lease Years
+m_log_lease <- lm(resale_price ~ floor_area_sqm + avg_storey + log(remaining_lease_years) + region_cat + flattype_num + flat_model, data = training)
+
+summary(m_log_lease)
+anova(m0, m_log_lease)
+broom::glance(m_log_lease) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Log on Predictors
+m_log_all <- lm(resale_price ~ log(floor_area_sqm) + log(avg_storey) + log(remaining_lease_years) + region_cat + flattype_num + flat_model, data = training)
+
+summary(m_log_all)
+anova(m0, m_log_all)
+broom::glance(m_log_all) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+```
+
+We applied logarithmic transformations individually to each continuous predictor floor area, average story, and remaining lease years to identify which variables showed non-linear effects on HDB resale prices.The baseline linear model had an adjusted R² of 0.854 (AIC = −16,700), indicating that 85.4% of price variation was explained in its original form.
+
+Out of all models, floor_area_sqm had the highest adjusted R² when log-transformed, increasing to 0.866 and the AIC improved to −16,862. This suggests that larger flats continue to be priced higher, but with diminishing returns. It implies each additional square metre contributes less to resale price as flats get larger.
+
+Log-transforming remaining_lease_years gave a smaller improvement (adjusted R² = 0.858, AIC = −16,780), reflecting a non-linear depreciation pattern, where prices drop faster for older flats with short leases compared to newer ones. Meanwhile, logging avg_storey had little effect (adjusted R² = 0.855, AIC = −16,710), meaning the floor premium increases roughly linearly with height.
+
+```{r}
+best_log <- lm(resale_price ~ log(floor_area_sqm) + avg_storey + log(remaining_lease_years) + region_cat + flattype_num + flat_model, data = training)
+
+summary(best_log)
+anova(m0, best_log)
+broom::glance(best_log) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+```
+
+Overall, only floor_area_sqm and remaining_lease_years benefit from log transformation. The final model, with an adjusted R² of 0.865 (approximate 86.5% change in resale price for 1% change in the predictor) best captures how HDB resale prices rise at a decreasing rate with size, depreciate non-linearly with lease length, and increase steadily with floor level.
+
+#Polynomial terms on Predictors
+
+```{r}
+m0
+
+#Add polynomial to Floor Area
+m_area2 <- lm(resale_price ~ floor_area_sqm + I(floor_area_sqm^2) +
+                avg_storey + remaining_lease_years +
+                region_cat + flattype_num + flat_model,
+              data = training)
+
+summary(m_area2)
+anova(m0, m_area2)
+broom::glance(m_area2) %>% 
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Add polynomial to Average Storey
+m_storey2 <- lm(resale_price ~ avg_storey + I(avg_storey^2) +
+                  floor_area_sqm + remaining_lease_years +
+                  region_cat + flattype_num + flat_model,
+                data = training)
+
+summary(m_storey2)
+anova(m0, m_storey2)
+broom::glance(m_storey2) %>% 
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Add Polynomial to Remaining Lease Years
+m_lease2 <- lm(resale_price ~ remaining_lease_years + I(remaining_lease_years^2) +
+                 floor_area_sqm + avg_storey +
+                 region_cat + flattype_num + flat_model,
+               data = training)
+
+summary(m_lease2)
+anova(m0, m_lease2)
+broom::glance(m_lease2) %>% 
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Add Polynomial to all Predictors
+m_all2 <- lm(resale_price ~ floor_area_sqm + I(floor_area_sqm^2) + avg_storey + I(avg_storey^2) + remaining_lease_years + I(remaining_lease_years^2) + region_cat + flattype_num + flat_model, data = training)
+
+summary(m_all2)
+anova(m0, m_all2)
+broom::glance(m_all2) %>% 
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+```
+
+Adding a squared term for floor area improved the adjusted R² from 0.854 to 0.866 and lowered the AIC from −16,700 to −16,806, indicating that resale prices increase with floor area but at a decreasing rate. Larger HDB flats still sell for higher prices, but each additional square metre contributes less incremental value. Including a squared term for average storey and remaining lease years separately, resulted in a increase in adjusted R² (from 0.854 to 0.865) and a reduction in AIC (−16,700 to −16,815) revealing a consistent non-linear effect for the predictors. This pattern indicates that resale prices for each additional floor increases the resale price at a decreasing rate and resale prices fall more steeply for older flats with shorter leases compares to newer flats with longer leases.
+
+#Add Interaction Terms
+
+```{r}
+#Interaction terms on floor area and average storey
+m_int_area_storey <- lm(resale_price ~ floor_area_sqm * avg_storey + remaining_lease_years + region_cat + flattype_num + flat_model, data = training)
+
+anova(m0, m_int_area_storey)
+broom::glance(m_int_area_storey) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Interaction terms on floor area and remaining lease years
+m_int_area_lease <- lm(resale_price ~ floor_area_sqm * remaining_lease_years + avg_storey + region_cat + flattype_num + flat_model, data = training)
+
+anova(m0, m_int_area_lease)
+broom::glance(m_int_area_lease) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Interaction terms on average storey and remaining lease years
+m_int_storey_lease <- lm(resale_price ~ avg_storey * remaining_lease_years + floor_area_sqm + region_cat + flattype_num + flat_model, data = training)
+
+anova(m0, m_int_storey_lease)
+broom::glance(m_int_storey_lease) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+
+#Combined Interaction Terms
+m_int_combined <- lm(resale_price ~ floor_area_sqm * avg_storey + floor_area_sqm * remaining_lease_years + region_cat + flattype_num + flat_model, data = training)
+
+anova(m0, m_int_combined)
+broom::glance(m_int_combined) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+```
+
+Adding an interaction between floor area and average storey increases the adjusted R² from 0.854 to 0.865 and improves the AIC from −16,700 to −16,815, indicating the impact of floor area on resale price depends on the floor level. Larger flats on higher floors tend to command stronger premiums, as buyers are willing to pay more for spacious, high-floor units that offer better views, privacy, and ventilation. Conversely, for lower-floor flats, increases in size yield smaller relative price gains. This pattern reflects the real HDB market, where space and vertical position interact to influence perceived value.
+
+Adding the interaction term between floor area and remaining lease years improves adjusted R² modestly (0.854 → 0.862) and lowers AIC from -16700 to - 16901. This indicates that the size premium varies depending on lease length. Larger flats lose value faster as leases shorten, as buyers place less value on extra space when tenure security is low.
+
+#Check if Statistically Significant
+
+```{r}
+summary(best_log)
+summary(m_int_combined)
+summary(m_all2)
+```
+
+The p-value for floor_area_sqm, avg_storey, remaining_lease_years are \<0.5 in all models, inidicatiing that predictors are all statistically significant.
+
+```{r}
+anova(m0, m_int_area_storey)    # Baseline vs single interaction
+anova(m0, m_int_combined)       # Baseline vs combined interactions
+anova(m_int_area_storey, m_int_combined) # Single vs Double interactions
+```
+
+While both single-interaction models achieved similar adjusted R² values, each interaction captures a different dimension of non-linearity. The floor_area_sqm × avg_storey term reflects how the size premium increases with height, while the floor_area_sqm × remaining_lease_years term captures how the size premium diminishes as leases shorten.
+
+Although the improvement in adjusted R² is small, including both interactions yields a more complete and theoretically consistent model that reflects both spatial and temporal dynamics in HDB resale pricing. However, if parsimony is prioritised, either single-interaction model could be retained, as both offer similar explanatory power.
+
+### Conclusion
+
+All three non-linear approaches outperform the baseline linear specification, confirming that HDB resale prices exhibit strong non-linear patterns.
+
+The polynomial model captures curvature in the relationships between floor area and lease length, improving adjusted R² to 0.863. The log-transformed model performs slightly better (Adj R² = 0.866, AIC = −16,862) while offering a simpler, elasticity-based interpretation: prices respond proportionally to changes in flat size and lease duration, reflecting diminishing marginal returns and non-linear depreciation in percentage terms.
+
+The interaction model achieves the highest statistical fit (Adj R² = 0.869, AIC = −16,880) by accounting for combined effects — for instance, larger flats command higher premiums on upper floors, and the size premium declines faster for older flats with short leases.
+
+However, given its complexity, the interaction model is more suitable for advanced predictive analysis rather than simple interpretation.
+
+Therefore, the log-transformed specification is recommended as the final explanatory model for HDB resale prices — it balances interpretability, statistical strength, and economic realism, capturing the proportional, non-linear behaviour of housing prices in a clear and meaningful way.
+
+#Combined Model
+
+```{r}
+m_combined <- lm(log(resale_price) ~ log(floor_area_sqm) + I(log(floor_area_sqm)^2) +
+                   avg_storey + remaining_lease_years +
+                   log(floor_area_sqm):avg_storey +
+                   region_cat + flattype_num + flat_model,
+                 data = training)
+
+summary(m_combined)
+anova(m0, m_combined)
+broom::glance(m_combined) %>%
+  dplyr::select(r.squared, adj.r.squared, AIC, BIC, sigma)
+```
+
+### Test Data Prediction
+
+```{r}
+# Evaluate models on the test data
+models <- list(
+  Baseline = m0,
+  Polynomial = m_all2,
+  Log = best_log,
+  Interaction = m_int_combined
+)
+
+# Calculate test set metrics
+test_eval <- purrr::map_df(models, function(model) {
+  pred <- predict(model, newdata = testing)
+  data.frame(
+    test_RMSE = sqrt(mean((exp(testing$resale_price) - exp(pred))^2)),
+    test_MAE  = mean(abs(exp(testing$resale_price) - exp(pred))),
+    test_R2   = cor(testing$resale_price, pred)^2)
+    }, .id = "Model")
+  
+
+# View results
+test_eval %>%
+  knitr::kable(caption = "Model Performance on Test Data") %>%
+  kableExtra::kable_styling(full_width = FALSE)
+
+```
+
+### Model Comparison Summary
+
+```{r}
+bind_rows(
+  glance(m0)         %>% mutate(model = "m0: Baseline (linear)"),
+  glance(m_all2)     %>% mutate(model = "m1: +Polynomial(area²)"),
+  glance(m_int_combined)      %>% mutate(model = "m2: +Interaction(area×storey)"),
+  glance(best_log)      %>% mutate(model = "m3: +Log(area)"),
+  glance(m_combined) %>% mutate(model = "m4: +Log(area)+Poly+Interaction")
+) %>%
+  dplyr::select(model, r.squared, adj.r.squared, AIC, BIC, sigma) %>%
+  arrange(AIC)
+
+best <- m_combined
+car::vif(best)
+```
+
+All three non-linear approaches outperform the baseline linear specification, confirming that HDB resale prices exhibit strong non-linear patterns.
+
+The log-transformed model performs slightly better (Adj R² = 0.866, AIC = −16,862) while offering a simpler, elasticity-based interpretation: prices respond proportionally to changes in flat size and lease duration, reflecting diminishing marginal returns and non-linear depreciation in percentage terms.
+
+The interaction model achieves the highest statistical fit (Adj R² = 0.869, AIC = −16,880) by accounting for combined effects where larger flats command higher premiums on upper floors, and the size premium declines faster for older flats with short leases.
+
+However, given its complexity, the interaction model is more suitable for advanced predictive analysis rather than simple interpretation.
+
+Therefore, the log-transformed specification is recommended as the final explanatory model for HDB resale prices — it balances interpretability, statistical strength, and economic realism, capturing the proportional, non-linear behaviour of housing prices in a clear and meaningful way.
+
+## RF Model
+
+*Add Explaination*
+
+```{r}
+library(randomForest)
+
+set.seed(25261)
+
+calc_adj_r2 <- function(y_true, y_pred, p) {
+  n <- length(y_true)
+  r2 <- 1 - sum((y_true - y_pred)^2) / sum((y_true - mean(y_true))^2)
+  1 - (1 - r2) * (n - 1) / (n - p - 1)
+}
+
+rf_results <- data.frame(
+  no_of_trees = numeric(), 
+  training_rmse = numeric(), 
+  test_rmse = numeric(),
+  training_rsquared = numeric(),
+  test_rsquared = numeric()
+)
+  
+for (i in c(100,200,300,400,500)){
+  
+rf = randomForest(resale_price ~ ., data = raw_data, subset = new_data_index, mtry = floor(sqrt(27)),
+                  ntree = i)
+
+y_train_pred_log <- predict(rf, training)
+y_test_pred_log  <- predict(rf, testing)
+
+RF_RMSE_TRAIN<-sqrt(mean((exp(training$resale_price)-exp(y_train_pred_log))^2))
+RF_RMSE_TEST<-sqrt(mean((exp(testing$resale_price)-exp(y_test_pred_log))^2))
+RF_ADJ_TRAIN<-calc_adj_r2(exp(training$resale_price),exp(y_train_pred_log), 27)
+RF_ADJ_TEST <-calc_adj_r2(exp(testing$resale_price),exp(y_test_pred_log),  27)
+
+new_row_data <- data.frame(
+no_of_trees = i, 
+training_rmse = RF_RMSE_TRAIN,
+test_rmse = RF_RMSE_TEST,
+training_rsquared = RF_ADJ_TRAIN, 
+test_rsquared = RF_ADJ_TEST
+      )
+
+      # Append the new row to the main data frame
+      rf_results <- rbind(rf_results, new_row_data)
+}
+
+
+rf_results
+```
+
+## XGBoost
+
+```{r}
+...library("xgboost")
+library("ggplot2")
+
+set.seed(25261)
+
+#training[] <- lapply(training, function(x) if(is.character(x)) as.factor(x) else x)
+#testing[]  <- lapply(testing,  function(x) if(is.character(x)) as.factor(x) else x)
+
+testing <- testing[, colnames(training), drop = FALSE]
+
+for (col in names(training)) {
+  if (is.factor(training[[col]]))
+    testing[[col]] <- factor(testing[[col]], levels = levels(training[[col]]))
+}
+
+X1_train <- model.matrix(resale_price ~ . - 1, data = training)
+X1_test  <- model.matrix(resale_price ~ . - 1, data = testing)
+
+# Labels (target variable)
+y1_train <- training$resale_price
+y1_test  <- testing$resale_price
+
+# Convert to DMatrix (efficient data format for XGBoost)
+dtrain <- xgb.DMatrix(data = X1_train, label = y1_train)
+dtest  <- xgb.DMatrix(data = X1_test, label = y1_test)
+
+cv_rmse <- function(param_list, nrounds = 1000) {
+  cv <- xgb.cv(
+    params = param_list,
+    data = dtrain,
+    nrounds = nrounds,
+    nfold = 5,
+    metrics = "rmse",
+    early_stopping_rounds = 50,
+    verbose = 0
+  )
+  return(list(best_rmse = cv$evaluation_log$test_rmse_mean[cv$best_iteration],
+              best_iter = cv$best_iteration))
+}
+
+# Base parameters
+base_params <- list(
+  objective = "reg:squarederror",
+  eta = 0.05,
+  subsample = 0.8,
+  colsample_bytree = 0.8
+)
+
+#--- Step 1: Tune max_depth and min_child_weight
+grid1 <- expand.grid(
+  max_depth = c(7, 8, 9),
+  min_child_weight = c(0, 1, 2)
+)
+
+results1 <- data.frame()
+for (i in 1:nrow(grid1)) {
+  params <- c(base_params,
+              list(max_depth = grid1$max_depth[i],
+                   min_child_weight = grid1$min_child_weight[i]))
+  res <- cv_rmse(params)
+  results1 <- rbind(results1, cbind(grid1[i,], res))
+}
+best1 <- results1[which.min(results1$best_rmse), ]
+best1
+
+#--- Step 2: Tune gamma (controls split regularization)
+grid2 <- c(0, 0.5, 1)
+results2 <- data.frame()
+for (g in grid2) {
+  params <- c(base_params,
+              list(max_depth = best1$max_depth,
+                   min_child_weight = best1$min_child_weight,
+                   gamma = g))
+  res <- cv_rmse(params)
+  results2 <- rbind(results2, data.frame(gamma = g, res))
+}
+best2 <- results2[which.min(results2$best_rmse), ]
+best2
+
+#--- Step 3: Tune lambda (L2) and alpha (L1) regularization
+grid3 <- expand.grid(lambda = c(0, 1, 2),
+                     alpha = c(0, 1, 2))
+results3 <- data.frame()
+for (i in 1:nrow(grid3)) {
+  params <- c(base_params,
+              list(max_depth = best1$max_depth,
+                   min_child_weight = best1$min_child_weight,
+                   gamma = best2$gamma,
+                   lambda = grid3$lambda[i],
+                   alpha = grid3$alpha[i]))
+  res <- cv_rmse(params)
+  results3 <- rbind(results3, cbind(grid3[i,], res))
+}
+best3 <- results3[which.min(results3$best_rmse), ]
+best3
+
+final_params <- list(
+  objective = "reg:squarederror",
+  eval_metric = "rmse",
+  eta = 0.05,
+  max_depth = best1$max_depth,
+  min_child_weight = best1$min_child_weight,
+  gamma = best2$gamma,
+  subsample = 0.8,
+  colsample_bytree = 0.8,
+  lambda = best3$lambda,
+  alpha = best3$alpha
+)
+
+# Determine optimal number of rounds using CV
+cv_final <- xgb.cv(
+  params = final_params,
+  data = dtrain,
+  nrounds = 2000,
+  nfold = 5,
+  early_stopping_rounds = 50,
+  verbose = 0
+)
+
+best_nrounds <- cv_final$best_iteration
+best_nrounds
+
+# Train final model
+xgb_final <- xgb.train(
+  params = final_params,
+  data = dtrain,
+  nrounds = best_nrounds,
+  watchlist = list(train = dtrain, test = dtest),
+  print_every_n = 50
+)
+
+y_train_pred_log <- predict(xgb_final, dtrain)
+y_test_pred_log  <- predict(xgb_final, dtest)
+
+RMSE_orig_train <- sqrt(mean((exp(y1_train) - exp(y_train_pred_log))^2))
+RMSE_orig_test  <- sqrt(mean((exp(y1_test) - exp(y_test_pred_log))^2))
+
+cat("\n--- XGBoost Performance ---\n")
+cat("RMSE (original $)  - Train:", round(RMSE_orig_train, 2), " Test:", round(RMSE_orig_test, 2), "\n")
+
+eval_log <- xgb_final$evaluation_log
+
+
+ggplot(eval_log, aes(x = iter)) +
+  geom_line(aes(y = train_rmse, color = "Train RMSE")) +
+  geom_line(aes(y = test_rmse, color = "Test RMSE")) +
+  labs(title = "XGBoost Learning Curves",
+       x = "Boosting Rounds",
+       y = "RMSE") +
+  theme_minimal()
+```
+
+```{r}
+library("SHAPforxgboost")
+
+# Compute shap values
+shap_values <- shap.values(xgb_model = xgb_final, X_train = X1_train)
+shap_long   <- shap.prep(xgb_model = xgb_final, X_train = X1_train)
+
+# Summary plot
+shap.plot.summary(shap_long)
+```
